@@ -1,9 +1,10 @@
-# ======================================  M+ODULO app.py   ====================================
+# ======================================  MODULO app.py   ====================================
 
 # -------------------------------   LIBRERÍAS NECESARIAS ------------------------------------------------
 from flask import Flask, render_template, request, redirect, url_for, session
 from flask_sqlalchemy import SQLAlchemy
-from datetime import datetime
+from datetime import datetime, date
+from collections import defaultdict
 import csv
 import io
 from flask import Flask, render_template, request, redirect, url_for, session, flash
@@ -71,6 +72,20 @@ class Curso(db.Model):
     
     # Esto nos permite acceder a los datos del alumno directamente desde el curso (ej: curso.alumno.apellido)
     alumno = db.relationship('Alumno', backref=db.backref('cursos', lazy=True))
+
+class Asistencia(db.Model):
+    __tablename__ = 'asistencias' # O el nombre exacto que le pusiste en tu base de datos
+    
+    id_asistencia = db.Column(db.Integer, primary_key=True)
+    id_curso = db.Column(db.Integer, db.ForeignKey('cursos.id_curso'), nullable=False)
+    fecha = db.Column(db.Date, nullable=False)
+    turno = db.Column(db.String(30), nullable=True)
+    estado = db.Column(db.String(15), nullable=False) # 'P', 'A', 'T'
+    observacion = db.Column(db.Text, nullable=True)
+    id_usuario = db.Column(db.Integer, nullable=True) # Si registras qué usuario/preceptor cargó el dato
+    
+    # Relación con la tabla cursos para acceder fácilmente a los datos del alumno y curso
+    curso_rel = db.relationship('Curso', backref=db.backref('asistencias_curso', lazy=True))
 # --------------------------------------------------------------------------------------------------------
 
 # ======================================================================================================
@@ -710,6 +725,96 @@ def reporte_cursos_pdf():
 
     # --- 3. ENVIAR EL ARCHIVO AL NAVEGADOR PARA DESCARGA/VISUALIZACIÓN ---
     return send_file(ruta_completa, as_attachment=False, mimetype='application/pdf')
+# ------------------------------------------------------------------------------------------------------------
+
+#-------------------------------- ASISTENCIA DE ALUMNOS ------------------------------------------------------
+@app.route('/asistencias', methods=['GET', 'POST'])
+def gestionar_asistencias():
+    anio_actual = request.args.get('anio', 2026, type=int)
+    nombre_curso = request.args.get('curso', '').strip()
+    especialidad = request.args.get('especialidad', '').strip()
+    turno_filtro = request.args.get('turno_registro', 'Mañana')
+    fecha_str = request.args.get('fecha', date.today().strftime('%Y-%m-%d'))
+    fecha_seleccionada = datetime.strptime(fecha_str, '%Y-%m-%d').date()
+
+    if request.method == 'POST':
+        fecha_form = datetime.strptime(request.form.get('fecha_asistencia'), '%Y-%m-%d').date()
+        turno_form = request.form.get('turno_registro', 'Mañana')
+        
+        for key, value in request.form.items():
+            if key.startswith('estado_'):
+                id_curso = int(key.split('_')[1])
+                estado = value 
+                
+                asis_existente = Asistencia.query.filter_by(id_curso=id_curso, fecha=fecha_form, turno=turno_form).first()
+                if asis_existente:
+                    asis_existente.estado = estado
+                else:
+                    nueva_asis = Asistencia(
+                        id_curso=id_curso,
+                        fecha=fecha_form,
+                        turno=turno_form,
+                        estado=estado
+                    )
+                    db.session.add(nueva_asis)
+        
+        db.session.commit()
+        return redirect(url_for('gestionar_asistencias', anio=anio_actual, curso=nombre_curso, especialidad=especialidad, turno_registro=turno_form, fecha=fecha_str))
+
+    query_cursos = Curso.query.filter_by(anio_lectivo=anio_actual)
+    if nombre_curso:
+        query_cursos = query_cursos.filter_by(nombre_curso=nombre_curso)
+    if especialidad:
+        query_cursos = query_cursos.filter_by(especialidad=especialidad)
+    
+    cursos_filtrados = query_cursos.join(Alumno).order_by(Curso.nombre_curso, Alumno.apellido).all()
+
+    registros_hoy = {
+        a.id_curso: a.estado 
+        for a in Asistencia.query.filter_by(fecha=fecha_seleccionada, turno=turno_filtro).all()
+    }
+
+    # --- INICIALIZAMOS EL DICCIONARIO ANTES DEL BUCLE ---
+    estadisticas = {}
+    
+    # --- CÁLCULO DE ESTADÍSTICAS ANUALES (CADA TURNO = 0.5 DÍA) ---
+    for c in cursos_filtrados:
+        asistencias_c = Asistencia.query.filter_by(id_curso=c.id_curso).all()
+        
+        total_turnos = len(asistencias_c)
+        
+        presentes_count = sum(1 for a in asistencias_c if a.estado in ['P', 'T'])
+        ausentes_count = sum(1 for a in asistencias_c if a.estado == 'A')
+        tardanzas_count = sum(1 for a in asistencias_c if a.estado == 'T')
+
+        if total_turnos > 0:
+            total_presentes_dias = presentes_count * 0.5
+            total_faltas_dias = ausentes_count * 0.5
+            porcentaje = round((presentes_count / total_turnos * 100), 1)
+        else:
+            total_presentes_dias = 0.0
+            total_faltas_dias = 0.0
+            tardanzas_count = 0
+            porcentaje = 0.0
+
+        estadisticas[c.id_curso] = {
+            'presentes': total_presentes_dias,
+            'faltas': total_faltas_dias,
+            'tardanzas': tardanzas_count,
+            'porcentaje': porcentaje
+        }
+
+    return render_template('asistencias.html', 
+                           cursos=cursos_filtrados, 
+                           anio_actual=anio_actual, 
+                           fecha_seleccionada=fecha_str,
+                           nombre_curso=nombre_curso,
+                           especialidad=especialidad,
+                           turno_registro=turno_filtro,
+                           registros_hoy=registros_hoy,
+                           estadisticas=estadisticas)
+#------------------------------------------------------------------------------------------------------------
+
 # ------------------------------------------------------------------------------------------------------------
 
 if __name__ == '__main__':

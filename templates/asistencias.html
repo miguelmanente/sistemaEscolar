@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Control de Asistencias</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body>
+
+    <!-- BARRA DE MENÚ -->
+    <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
+        <div class="container-fluid">
+            <a class="navbar-brand" href="{{ url_for('principal') }}">Sistema Escolar</a>
+            <div class="collapse navbar-collapse">
+                <ul class="navbar-nav">
+                    <li class="nav-item"><a class="nav-link " href="{{ url_for('principal') }}">Alumnos</a></li>
+                    <li class="nav-item"><a class="nav-link " href="{{ url_for('listar_cursos') }}">Cursos</a></li>
+                    <li class="nav-item"><a class="nav-link active" href="{{ url_for('gestionar_asistencias') }}">Asistencias</a></li>
+                </ul>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container mt-4">
+        <h2>Control Diario de Asistencias y Estadísticas Anuales</h2>
+
+        <!-- FILTROS Y FECHA -->
+        <div class="card shadow-sm mb-4 bg-light">
+            <div class="card-body">
+                <form method="GET" class="row g-3 align-items-end">
+                    <div class="col-md-2">
+                        <label class="form-label fw-bold">Año:</label>
+                        <select name="anio" class="form-select">
+                            <option value="2025" {% if anio_actual == 2025 %}selected{% endif %}>2025</option>
+                            <option value="2026" {% if anio_actual == 2026 %}selected{% endif %}>2026</option>
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label fw-bold">Curso:</label>
+                        <input type="text" name="curso" class="form-control" value="{{ nombre_curso }}" placeholder="Ej: 3er Año">
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label fw-bold">Especialidad:</label>
+                        <input type="text" name="especialidad" class="form-control" value="{{ especialidad }}" placeholder="Ej: Programación">
+                    </div>
+                    <!-- Agrega este select dentro del formulario de filtros GET en asistencias.html -->
+                    <div class="col-md-2">
+                        <label class="form-label fw-bold">Turno a Cargar:</label>
+                        <select name="turno_registro" class="form-select">
+                            <option value="Mañana" {% if turno_registro == 'Mañana' %}selected{% endif %}>Mañana</option>
+                            <option value="Tarde" {% if turno_registro == 'Tarde' %}selected{% endif %}>Tarde</option>
+                            <option value="Noche" {% if turno_registro == 'Noche' %}selected{% endif %}>Noche</option>
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label fw-bold">Fecha a Registrar:</label>
+                        <input type="date" name="fecha" class="form-control" value="{{ fecha_seleccionada }}">
+                    </div>
+                    <div class="col-md-2">
+                        <button type="submit" class="btn btn-primary w-100">Consultar</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- TABLA DE CARGA DIARIA Y ESTADÍSTICAS -->
+        <form method="POST">
+            <input type="hidden" name="fecha_asistencia" value="{{ fecha_seleccionada }}">
+            <input type="hidden" name="turno_registro" value="{{ turno_registro }}">
+            <div class="card shadow-sm">
+                <div class="card-body">
+                    <div class="table-responsive">
+                        <table class="table table-bordered table-hover align-middle">
+                            <thead class="table-dark text-center">
+                                <tr>
+                                    <th>Alumno (Apellido y Nombres)</th>
+                                    <th>Curso / Especialidad</th>
+                                    <th>Activo</th>
+                                    <th>Asistencia del Día (P / A / T)</th>
+                                    <th>Presentes (Año)</th>
+                                    <th>Faltas (Año)</th>
+                                    <th>Tardanzas (Año)</th>
+                                    <th>% Asistencia</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for c in cursos %}
+                                {% set stats = estadisticas[c.id_curso] %}
+                                {% set estado_actual = registros_hoy.get(c.id_curso, 'P') %}
+                                <tr>
+                                    <!-- Alumno -->
+                                    <td><strong>{{ c.alumno.apellido }}, {{ c.alumno.nombre }}</strong></td>
+                                    <td>{{ c.nombre_curso }} - {{ c.especialidad }}</td>
+                                    
+                                    <!-- Activo -->
+                                    <td class="text-center">
+                                        <input type="checkbox" name="alumnos_activos" value="{{ c.alumno.id_alumno }}" {% if c.alumno.activo %}checked{% endif %} class="form-check-input">
+                                    </td>
+
+                                    <!-- Selector P, A, T -->
+                                    <td class="text-center">
+                                        <div class="btn-group" role="group">
+                                            <input type="radio" class="btn-check" name="estado_{{ c.id_curso }}" id="p_{{ c.id_curso }}" value="P" {% if estado_actual == 'P' %}checked{% endif %}>
+                                            <label class="btn btn-outline-success btn-sm" for="p_{{ c.id_curso }}">P</label>
+
+                                            <input type="radio" class="btn-check" name="estado_{{ c.id_curso }}" id="a_{{ c.id_curso }}" value="A" {% if estado_actual == 'A' %}checked{% endif %}>
+                                            <label class="btn btn-outline-danger btn-sm" for="a_{{ c.id_curso }}">A</label>
+
+                                            <input type="radio" class="btn-check" name="estado_{{ c.id_curso }}" id="t_{{ c.id_curso }}" value="T" {% if estado_actual == 'T' %}checked{% endif %}>
+                                            <label class="btn btn-outline-warning btn-sm" for="t_{{ c.id_curso }}">T</label>
+                                        </div>
+                                    </td>
+
+                                    <!-- Estadísticas corregidas y ordenadas -->
+                                    <td class="text-center text-success fw-bold">{{ stats.presentes }}</td>
+                                    <td class="text-center text-danger fw-bold">{{ stats.faltas }}</td>
+                                    <td class="text-center text-warning fw-bold">{{ stats.tardanzas }}</td>
+                                    <td class="text-center fw-bold">
+                                        <span class="badge bg-info text-dark">{{ stats.porcentaje }}%</span>
+                                    </td>
+                                </tr>
+                                {% else %}
+                                <tr>
+                                    <td colspan="8" class="text-center text-muted py-4">No hay alumnos en el curso seleccionado para este año.</td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+
+                        </table>
+                    </div>
+
+                    {% if cursos %}
+                    <div class="text-end mt-3">
+                        <button type="submit" class="btn btn-success btn-lg">Guardar Asistencias del Día</button>
+                    </div>
+                    {% endif %}
+                </div>
+            </div>
+        </form>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
