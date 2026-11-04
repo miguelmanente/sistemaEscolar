@@ -148,7 +148,7 @@ def login():
         
         # Verificamos si existe y si coincide la contraseña
         if user and check_password_hash(user.password, password):
-            session['usuario'] = user.usuario
+            session['usuario'] = user.id  # Almacenamos el ID del usuario en la sesión
             return redirect(url_for('principal'))
         else:
             error = "Usuario o contraseña incorrectos."
@@ -738,27 +738,49 @@ def gestionar_asistencias():
     fecha_seleccionada = datetime.strptime(fecha_str, '%Y-%m-%d').date()
 
     if request.method == 'POST':
-        fecha_form = datetime.strptime(request.form.get('fecha_asistencia'), '%Y-%m-%d').date()
-        turno_form = request.form.get('turno_registro', 'Mañana')
+        print("--- 1. ENTRÓ AL MÉTODO POST DE ASISTENCIAS ---")
+        print("DATOS RECIBIDOS EN FORM:", request.form)
         
-        for key, value in request.form.items():
-            if key.startswith('estado_'):
-                id_curso = int(key.split('_')[1])
-                estado = value 
-                
-                asis_existente = Asistencia.query.filter_by(id_curso=id_curso, fecha=fecha_form, turno=turno_form).first()
-                if asis_existente:
-                    asis_existente.estado = estado
-                else:
-                    nueva_asis = Asistencia(
-                        id_curso=id_curso,
-                        fecha=fecha_form,
-                        turno=turno_form,
-                        estado=estado
-                    )
-                    db.session.add(nueva_asis)
+        try:
+            fecha_form = datetime.strptime(request.form.get('fecha_asistencia'), '%Y-%m-%d').date()
+            turno_form = request.form.get('turno_registro', 'Mañana')
+            id_usuario_actual = session.get('usuario')
+            
+            print(f"-> Fecha procesada: {fecha_form} | Turno: {turno_form} | ID Usuario: {id_usuario_actual}")
+            
+            for key, value in request.form.items():
+                if key.startswith('estado_'):
+                    id_curso = int(key.split('_')[1])
+                    estado = value 
+                    print(f"Procesando -> id_curso: {id_curso}, Estado elegido: {estado}")
+                    
+                    asis_existente = Asistencia.query.filter_by(id_curso=id_curso, fecha=fecha_form, turno=turno_form).first()
+                    
+                    if asis_existente:
+                        asis_existente.estado = estado
+                        asis_existente.id_usuario = id_usuario_actual
+                        print(f"   -> Actualizando registro existente (ID Asistencia: {asis_existente.id_asistencia})")
+                    else:
+                        nueva_asis = Asistencia(
+                            id_curso=id_curso,
+                            fecha=fecha_form,
+                            turno=turno_form,
+                            estado=estado,
+                            id_usuario=id_usuario_actual
+                        )
+                        db.session.add(nueva_asis)
+                        print("   -> Creando nuevo registro de asistencia")
+            
+            db.session.commit()
+            print("--- 2. ¡COMMIT REALIZADO CON ÉXITO EN LA BASE DE DATOS! ---")
+            
+        except Exception as e:
+            db.session.rollback()
+            print("--- ¡ERROR CRÍTICO AL GUARDAR! ---")
+            print(str(e))
+            import traceback
+            traceback.print_exc()
         
-        db.session.commit()
         return redirect(url_for('gestionar_asistencias', anio=anio_actual, curso=nombre_curso, especialidad=especialidad, turno_registro=turno_form, fecha=fecha_str))
 
     query_cursos = Curso.query.filter_by(anio_lectivo=anio_actual)
@@ -815,7 +837,6 @@ def gestionar_asistencias():
                            estadisticas=estadisticas)
 #------------------------------------------------------------------------------------------------------------
 
-# ------------------------------------------------------------------------------------------------------------
-
+# -------------------------------------------- INCIO APP ----------------------------------------------------
 if __name__ == '__main__':
     app.run(debug=True)
