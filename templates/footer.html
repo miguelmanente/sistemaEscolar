@@ -1,0 +1,23 @@
+<footer class="bg-dark text-white text-center py-2 mt-5 shadow-sm">
+    <div class="container d-flex justify-content-center align-items-center gap-3">
+        <div class="d-flex align-items-center">
+            
+            <!-- LOGO CON TAMAÑO PROPORCIONAL Y LIMPIO -->
+            <img src="{{ url_for('static', filename='img/logo2.png') }}" alt="Logo MAM" class="logo-footer me-2">
+            
+            <span class="fw-bold fs-5 text-warning">MAM</span>
+        </div>
+        <div class="text-muted text-white-50">
+            <span>- Analista de Sistemas</span> | &copy; 2026 Todos los derechos reservados.
+        </div>
+    </div>
+</footer>
+
+<!-- ESTILO CSS PARA CONTROLAR EL TAMAÑO SIN DEFORMAR -->
+<style>
+    .logo-footer {
+        height: 50px;       /* Controla aquí la altura que prefieras (ej. 40px o 50px) */
+        width: auto;        /* Esto hace que el ancho se adapte automáticamente y NUNCA se deforme */
+        object-fit: contain;
+    }
+</style>

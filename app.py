@@ -15,6 +15,7 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, Tabl
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib import colors
 from werkzeug.security import generate_password_hash, check_password_hash
+from flask import Flask, render_template, request, redirect, url_for, session, jsonify
 # --------------------------------------------------------------------------------------------------------
 
 
@@ -69,6 +70,7 @@ class Curso(db.Model):
     especialidad = db.Column(db.String(100), nullable=False)
     turno = db.Column(db.String(50), nullable=False)
     anio_lectivo = db.Column(db.Integer, nullable=False) # <- NUEVO CAMPO
+    factor_falta = db.Column(db.Numeric(3,2), default=0.5)
     
     # Esto nos permite acceder a los datos del alumno directamente desde el curso (ej: curso.alumno.apellido)
     alumno = db.relationship('Alumno', backref=db.backref('cursos', lazy=True))
@@ -83,6 +85,7 @@ class Asistencia(db.Model):
     estado = db.Column(db.String(15), nullable=False) # 'P', 'A', 'T'
     observacion = db.Column(db.Text, nullable=True)
     id_usuario = db.Column(db.Integer, nullable=True) # Si registras qué usuario/preceptor cargó el dato
+    activo = db.Column(db.Boolean, default=True) # Para marcar si el alumno está activo o no en el curso
     
     # Relación con la tabla cursos para acceder fácilmente a los datos del alumno y curso
     curso_rel = db.relationship('Curso', backref=db.backref('asistencias_curso', lazy=True))
@@ -595,13 +598,16 @@ def nuevo_curso():
         turno = request.form['turno'].strip()
         # Corrección aquí:
         anio_lectivo = request.form.get('anio_lectivo', type=int)
+        # RECUPERAMOS EL FACTOR SELECCIONADO EN EL FORMULARIO
+        factor_seleccionado = float(request.form.get('factor_falta', 0.5))
         
         nuevo = Curso(
             nombre_curso=nombre_curso,
             id_alumno=id_alumno,
             especialidad=especialidad,
             turno=turno,
-            anio_lectivo=anio_lectivo
+            anio_lectivo=anio_lectivo,
+            factor_falta=factor_seleccionado # <- Lo guardamos aquí
         )
         db.session.add(nuevo)
         db.session.commit()
@@ -623,9 +629,12 @@ def editar_curso(id_curso):
         curso.especialidad = request.form['especialidad'].strip()
         curso.turno = request.form['turno'].strip()
       # Corrección aquí:
-        anio_lectivo = request.form.get('anio_lectivo', type=int)
+        curso.anio_lectivo = request.form.get('anio_lectivo', type=int)
+        # CAPTURAMOS Y GUARDAMOS EL NUEVO FACTOR SELECCIONADO
+        curso.factor_falta = float(request.form.get('factor_falta', 0.5))
         
         db.session.commit()
+        flash('¡Curso actualizado correctamente!', 'success')
         return redirect(url_for('listar_cursos', anio=curso.anio_lectivo))
     
     alumnos = Alumno.query.order_by(Alumno.apellido).all()
@@ -731,6 +740,8 @@ def reporte_cursos_pdf():
 @app.route('/asistencias', methods=['GET', 'POST'])
 def gestionar_asistencias():
     anio_actual = request.args.get('anio', 2026, type=int)
+    anio_actual_sistema = datetime.now().year
+    lista_anios = list(range(2025, anio_actual_sistema + 3))
     nombre_curso = request.args.get('curso', '').strip()
     especialidad = request.args.get('especialidad', '').strip()
     turno_filtro = request.args.get('turno_registro', 'Mañana')
@@ -738,49 +749,52 @@ def gestionar_asistencias():
     fecha_seleccionada = datetime.strptime(fecha_str, '%Y-%m-%d').date()
 
     if request.method == 'POST':
-        print("--- 1. ENTRÓ AL MÉTODO POST DE ASISTENCIAS ---")
-        print("DATOS RECIBIDOS EN FORM:", request.form)
+        fecha_form = datetime.strptime(request.form.get('fecha_asistencia'), '%Y-%m-%d').date()
+        turno_form = request.form.get('turno_registro', 'Mañana')
+        id_usuario_actual = session.get('usuario')
         
-        try:
-            fecha_form = datetime.strptime(request.form.get('fecha_asistencia'), '%Y-%m-%d').date()
-            turno_form = request.form.get('turno_registro', 'Mañana')
-            id_usuario_actual = session.get('usuario')
-            
-            print(f"-> Fecha procesada: {fecha_form} | Turno: {turno_form} | ID Usuario: {id_usuario_actual}")
-            
-            for key, value in request.form.items():
-                if key.startswith('estado_'):
-                    id_curso = int(key.split('_')[1])
-                    estado = value 
-                    print(f"Procesando -> id_curso: {id_curso}, Estado elegido: {estado}")
-                    
-                    asis_existente = Asistencia.query.filter_by(id_curso=id_curso, fecha=fecha_form, turno=turno_form).first()
-                    
-                    if asis_existente:
-                        asis_existente.estado = estado
-                        asis_existente.id_usuario = id_usuario_actual
-                        print(f"   -> Actualizando registro existente (ID Asistencia: {asis_existente.id_asistencia})")
-                    else:
-                        nueva_asis = Asistencia(
-                            id_curso=id_curso,
-                            fecha=fecha_form,
-                            turno=turno_form,
-                            estado=estado,
-                            id_usuario=id_usuario_actual
-                        )
-                        db.session.add(nueva_asis)
-                        print("   -> Creando nuevo registro de asistencia")
-            
-            db.session.commit()
-            print("--- 2. ¡COMMIT REALIZADO CON ÉXITO EN LA BASE DE DATOS! ---")
-            
-        except Exception as e:
-            db.session.rollback()
-            print("--- ¡ERROR CRÍTICO AL GUARDAR! ---")
-            print(str(e))
-            import traceback
-            traceback.print_exc()
+        # IDs de los cursos cuyos checkboxes fueron tildados (inactivos/baja)
+        alumnos_inactivos_form = request.form.getlist('alumnos_inactivos')
         
+        # 1. Procesamos los estados de asistencia enviados
+        for key, value in request.form.items():
+            if key.startswith('estado_'):
+                id_curso = int(key.split('_')[1])
+                estado = value 
+                
+                # Buscamos si ya existe asistencia para esta fecha y turno
+                asis_existente = Asistencia.query.filter_by(id_curso=id_curso, fecha=fecha_form, turno=turno_form).first()
+                
+                if asis_existente:
+                    asis_existente.estado = estado
+                    asis_existente.id_usuario = id_usuario_actual
+                else:
+                    asis_existente = Asistencia(
+                        id_curso=id_curso,
+                        fecha=fecha_form,
+                        turno=turno_form,
+                        estado=estado,
+                        id_usuario=id_usuario_actual
+                    )
+                    db.session.add(asis_existente)
+
+        # 2. ACTUALIZACIÓN GLOBAL DE ESTADOS ACTIVOS/INACTIVOS
+        # Obtenemos todos los cursos que están actualmente visibles en la vista para evaluar sus checkboxes correctamente
+        query_cursos_post = Curso.query.filter_by(anio_lectivo=anio_actual)
+        if nombre_curso:
+            query_cursos_post = query_cursos_post.filter_by(nombre_curso=nombre_curso)
+        if especialidad:
+            query_cursos_post = query_cursos_post.filter_by(especialidad=especialidad)
+        cursos_post = query_cursos_post.all()
+
+        for c in cursos_post:
+            # Si el id_curso está en la lista del formulario, está inactivo (False); sino, está activo (True)
+            activo_en_bd = str(c.id_curso) not in alumnos_inactivos_form
+            
+            # Actualizamos el campo 'activo' en todos los registros de asistencia de este curso
+            Asistencia.query.filter_by(id_curso=c.id_curso).update({Asistencia.activo: activo_en_bd})
+        
+        db.session.commit()
         return redirect(url_for('gestionar_asistencias', anio=anio_actual, curso=nombre_curso, especialidad=especialidad, turno_registro=turno_form, fecha=fecha_str))
 
     query_cursos = Curso.query.filter_by(anio_lectivo=anio_actual)
@@ -796,22 +810,31 @@ def gestionar_asistencias():
         for a in Asistencia.query.filter_by(fecha=fecha_seleccionada, turno=turno_filtro).all()
     }
 
-    # --- INICIALIZAMOS EL DICCIONARIO ANTES DEL BUCLE ---
     estadisticas = {}
-    
-    # --- CÁLCULO DE ESTADÍSTICAS ANUALES (CADA TURNO = 0.5 DÍA) ---
+    estados_activos = {}
+
     for c in cursos_filtrados:
         asistencias_c = Asistencia.query.filter_by(id_curso=c.id_curso).all()
         
-        total_turnos = len(asistencias_c)
+        # Tomamos el factor del curso (por defecto 0.5 si es nulo)
+        factor = float(c.factor_falta) if c.factor_falta is not None else 0.5
         
+        # Buscamos el último registro de asistencia para saber si está activo
+        ultima_asis = Asistencia.query.filter_by(id_curso=c.id_curso).order_by(Asistencia.fecha.desc()).first()
+        
+        if ultima_asis and ultima_asis.activo is not None:
+            estados_activos[c.id_curso] = ultima_asis.activo
+        else:
+            estados_activos[c.id_curso] = True # Por defecto activo
+
+        total_turnos = len(asistencias_c)
         presentes_count = sum(1 for a in asistencias_c if a.estado in ['P', 'T'])
         ausentes_count = sum(1 for a in asistencias_c if a.estado == 'A')
         tardanzas_count = sum(1 for a in asistencias_c if a.estado == 'T')
 
         if total_turnos > 0:
-            total_presentes_dias = presentes_count * 0.5
-            total_faltas_dias = ausentes_count * 0.5
+            total_presentes_dias = presentes_count * factor
+            total_faltas_dias = ausentes_count * factor
             porcentaje = round((presentes_count / total_turnos * 100), 1)
         else:
             total_presentes_dias = 0.0
@@ -834,8 +857,32 @@ def gestionar_asistencias():
                            especialidad=especialidad,
                            turno_registro=turno_filtro,
                            registros_hoy=registros_hoy,
-                           estadisticas=estadisticas)
+                           estadisticas=estadisticas,
+                           estados_activos=estados_activos,
+                           lista_anios=lista_anios)
 #------------------------------------------------------------------------------------------------------------
+
+# -------------------------------- REPORTE PDF ASISTENCIAS -------------------------------------------------
+@app.route('/obtener_inasistencias_detalle/<int:id_curso>')
+def obtener_inasistencias_detalle(id_curso):
+    try:
+        # Buscamos todos los registros de asistencia para este id_curso, ordenados por fecha más reciente
+        registros = Asistencia.query.filter_by(id_curso=id_curso).order_by(Asistencia.fecha.desc()).all()
+        
+        resultado = []
+        for r in registros:
+            resultado.append({
+                'fecha': r.fecha.strftime('%d/%m/%Y'),
+                'turno': r.turno if r.turno else 'No especificado',
+                'estado': r.estado  # Aquí viaja 'P', 'A' o 'T' tal cual está en la base de datos
+            })
+            
+        return jsonify(resultado)
+    except Exception as e:
+        print(f"Error al obtener detalle: {e}")
+        return jsonify({'error': str(e)}), 500
+# ------------------------------------------------------------------------------------------------------------
+
 
 # -------------------------------------------- INCIO APP ----------------------------------------------------
 if __name__ == '__main__':
