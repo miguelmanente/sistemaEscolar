@@ -26,7 +26,7 @@
             <div class="collapse navbar-collapse">
                 <ul class="navbar-nav me-auto mb-2 mb-lg-0">
                     <li class="nav-item">
-                        <a class="nav-link active" href="/principal">Alumnos</a>
+                        <a class="nav-link active fw-bold text-warning" href="/principal">Alumnos</a>
                     </li>
                     <!--  Cursos  -->
                     <li class="nav-item">
@@ -35,6 +35,9 @@
                           <!--  Asistencia de Alumnos  -->
                     <li class="nav-item">
                         <a class="nav-link" href="{{ url_for('gestionar_asistencias') }}">Asistencia</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="{{ url_for('calificaciones') }}">Calificaciones</a>
                     </li>
                 </ul>
                 <a href="/login" class="btn btn-outline-light btn-sm">Cerrar Sesión</a>

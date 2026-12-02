@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Calificaciones - Sistema Escolar</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css">
+</head>
+<body class="d-flex flex-column min-vh-100">
+
+    <!-- Barra de navegación (Reemplaza o incluye tu navbar actual aquí) -->
+    <nav class="navbar navbar-expand-lg navbar-dark bg-dark shadow-sm">
+        <div class="container-fluid px-4">
+            <a class="navbar-brand fw-bold" href="{{ url_for('principal') }}">Gestión Escolar</a>
+            <div class="collapse navbar-collapse">
+                <ul class="navbar-nav me-auto">
+                    <li class="nav-item"><a class="nav-link" href="{{ url_for('principal') }}">Alumnos</a></li>
+                     <li class="nav-item"><a class="nav-link" href="{{ url_for('listar_cursos') }}">Cursos</a></li>
+                    <li class="nav-item"><a class="nav-link" href="{{ url_for('gestionar_asistencias') }}">Asistencias</a></li>
+                    <li class="nav-item"><a class="nav-link active fw-bold text-warning" href="{{ url_for('calificaciones') }}">Calificaciones</a></li>
+                </ul>
+            </div>
+        </div>
+    </nav>
+
+    <main class="container my-4 flex-grow-1">
+        <!-- Alertas Flash -->
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                {% for category, message in messages %}
+                    <div class="alert alert-{{ category }} alert-dismissible fade show" role="alert">
+                        {{ message }}
+                        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                    </div>
+                {% endfor %}
+            {% endif %}
+        {% endwith %}
+
+        <!-- Cabecera y Botón Importar -->
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <h3 class="mb-0"><i class="bi bi-journal-check text-primary me-2"></i>Boletín de Calificaciones</h3>
+            <button type="button" class="btn btn-success" data-bs-toggle="modal" data-bs-target="#modalImportarExcel">
+                <i class="bi bi-file-earmark-excel me-1"></i> Importar Planilla Docente
+            </button>
+            <div class="d-flex flex-wrap gap-2">
+                <!-- Tu botón actual de importar notas queda tal cual -->
+
+                <!-- 1. Abre el modal para subir el Excel del padrón de docentes -->
+                <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#modalImportarDocentes">
+                    Importar Padrón Docentes
+                </button>
+
+                <!-- 2. Dispara la ruta enviar_planillas_curso para el curso seleccionado -->
+                {% if curso_seleccionado %}
+                <form action="{{ url_for('enviar_planillas_curso', nombre_curso=curso_seleccionado) }}" method="POST" class="d-inline"
+                    onsubmit="return confirm('¿Enviar las planillas de {{ curso_seleccionado }} por correo a sus docentes?');">
+                    <input type="hidden" name="anio" value="2026">
+                    <button type="submit" class="btn btn-warning fw-semibold">
+                        Enviar Planillas del Curso por Email
+                    </button>
+                </form>
+                {% endif %}
+            </div>
+        </div>
+
+        <!-- Filtro de Curso -->
+        <form method="GET" action="{{ url_for('calificaciones') }}" class="row g-3 align-items-end mb-4 bg-light p-3 rounded border shadow-sm">
+            <div class="col-md-5">
+                <label class="form-label fw-bold">Seleccionar Curso:</label>
+                <select name="curso" class="form-select" onchange="this.form.submit()">
+                    <option value="">-- Elija un curso para ver sus notas --</option>
+                    {% for c in cursos %}
+                        <option value="{{ c }}" {% if c == curso_seleccionado %}selected{% endif %}>{{ c }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            {% if curso_seleccionado and alumnos_datos %}
+            <div class="col-md-7 text-md-end">
+                <button type="button" class="btn btn-outline-secondary btn-sm" onclick="toggleTodos(true)">
+                    <i class="bi bi-arrows-expand"></i> Expandir Todos
+                </button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" onclick="toggleTodos(false)">
+                    <i class="bi bi-arrows-collapse"></i> Contraer Todos
+                </button>
+            </div>
+            {% endif %}
+        </form>
+
+        <!-- Listado de Alumnos en Acordeón -->
+        {% if curso_seleccionado %}
+            {% if alumnos_datos %}
+                <div class="accordion shadow-sm" id="accordionCalificaciones">
+                    {% for item in alumnos_datos %}
+                    <div class="accordion-item">
+                        <h2 class="accordion-header">
+                            <button class="accordion-button collapsed py-2 fw-bold" type="button" data-bs-toggle="collapse" data-bs-target="#alumno_{{ item.alumno.id_alumno }}">
+                                <span class="me-3">{{ item.alumno.apellido }}, {{ item.alumno.nombre }}</span>
+                                <span class="badge bg-secondary fw-normal">DNI: {{ item.alumno.dni }}</span>
+                            </button>
+                        </h2>
+                        <div id="alumno_{{ item.alumno.id_alumno }}" class="accordion-collapse collapse">
+                            <div class="accordion-body p-0">
+                                <div class="table-responsive">
+                                    <table class="table table-bordered table-hover table-sm mb-0 text-center align-middle">
+                                        <thead class="table-dark">
+                                            <tr>
+                                                <th class="text-start ps-3">Materia</th>
+                                                <th>1° Trim.</th>
+                                                <th>2° Trim.</th>
+                                                <th>3° Trim.</th>
+                                                <th class="bg-secondary">Prom. Parcial</th>
+                                                <th>Diciembre</th>
+                                                <th>Marzo</th>
+                                                <th class="bg-primary">Prom. General</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {% for mat in materias %}
+                                            {% set n = item.notas.get(mat) %}
+                                            <tr>
+                                                <td class="text-start ps-3 fw-semibold">
+                                                    {{ mat }}
+                                                    {% if n and n.profesor %}
+                                                        <small class="text-muted d-block" style="font-size: 0.75rem;">Prof: {{ n.profesor }}</small>
+                                                    {% endif %}
+                                                </td>
+                                                <td>{{ n.trimestre_1 if n and n.trimestre_1 is not none else '-' }}</td>
+                                                <td>{{ n.trimestre_2 if n and n.trimestre_2 is not none else '-' }}</td>
+                                                <td>{{ n.trimestre_3 if n and n.trimestre_3 is not none else '-' }}</td>
+                                                <td class="fw-bold">{{ n.promedio_parcial if n and n.promedio_parcial is not none else '-' }}</td>
+                                                <td>{{ n.diciembre if n and n.diciembre is not none else '-' }}</td>
+                                                <td>{{ n.marzo if n and n.marzo is not none else '-' }}</td>
+                                                <td class="fw-bold {{ 'text-danger' if n and n.promedio_general is not none and n.promedio_general < 6 else 'text-success' }}">
+                                                    {{ n.promedio_general if n and n.promedio_general is not none else '-' }}
+                                                </td>
+                                            </tr>
+                                            {% else %}
+                                            <tr>
+                                                <td colspan="8" class="text-muted py-3">Aún no se han importado materias para este curso.</td>
+                                            </tr>
+                                            {% endfor %}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+            {% else %}
+                <div class="alert alert-info text-center">No hay alumnos registrados en este curso.</div>
+            {% endif %}
+        {% endif %}
+    </main>
+
+    <!-- Modal Importar Planilla -->
+    <div class="modal fade" id="modalImportarExcel" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog">
+            <form action="{{ url_for('importar_calificaciones') }}" method="POST" enctype="multipart/form-data" class="modal-content">
+                <div class="modal-header bg-success text-white">
+                    <h5 class="modal-title"><i class="bi bi-file-earmark-excel me-2"></i>Importar Planilla de Calificaciones</h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="mb-3">
+                        <label class="form-label fw-bold">Curso destino:</label>
+                        <select name="curso_importar" class="form-select" required>
+                            <option value="">-- Seleccione el curso --</option>
+                            {% for c in cursos %}
+                                <option value="{{ c }}" {% if c == curso_seleccionado %}selected{% endif %}>{{ c }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label fw-bold">Materia (Opcional si ya está escrita en el Excel):</label>
+                        <input type="text" name="materia_manual" class="form-control" placeholder="Dejar vacío para leer de la celda B5 del Excel">
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label fw-bold">Archivo Excel (.xlsx):</label>
+                        <input type="file" name="archivo_excel" class="form-control" accept=".xlsx, .xls" required>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                    <button type="submit" class="btn btn-success">Importar Notas</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div class="modal fade" id="modalImportarDocentes" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog">
+            <form action="{{ url_for('importar_docentes') }}" method="POST" enctype="multipart/form-data" class="modal-content">
+                <div class="modal-header bg-primary text-white">
+                    <h5 class="modal-title">Importar Padrón de Docentes</h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <input type="hidden" name="curso_retorno" value="{{ curso_seleccionado or '' }}">
+                    <div class="mb-3">
+                        <label class="form-label fw-bold">Año:</label>
+                        <input type="number" name="anio" class="form-control" value="2026" required>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label fw-bold">Archivo Excel (.xlsx):</label>
+                        <input type="file" name="archivo_docentes" class="form-control" accept=".xlsx, .xls" required>
+                        <div class="form-text">Columnas esperadas: <code>DNI</code>, <code>Docente</code>, <code>Email</code>, <code>Curso</code>, <code>Materia</code>.</div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                    <button type="submit" class="btn btn-primary">Importar</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    {% include 'footer.html' %}
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+        function toggleTodos(abrir) {
+            document.querySelectorAll('.accordion-collapse').forEach(el => {
+                let bsCollapse = bootstrap.Collapse.getOrCreateInstance(el, { toggle: false });
+                abrir ? bsCollapse.show() : bsCollapse.hide();
+            });
+        }
+    </script>
+</body>
+</html>

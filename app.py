@@ -6,9 +6,13 @@ from flask_sqlalchemy import SQLAlchemy
 from datetime import datetime, date
 from collections import defaultdict
 import csv
+import os
 import io
 from flask import Flask, render_template, request, redirect, url_for, session, flash
-import os
+import openpyxl
+from io import BytesIO
+import pandas as pd
+from flask import request, redirect, url_for, flash, render_template
 from flask import send_file, make_response
 from reportlab.lib.pagesizes import letter
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
@@ -16,6 +20,9 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib import colors
 from werkzeug.security import generate_password_hash, check_password_hash
 from flask import Flask, render_template, request, redirect, url_for, session, jsonify
+import smtplib
+import time
+from email.message import EmailMessage
 # --------------------------------------------------------------------------------------------------------
 
 
@@ -30,7 +37,8 @@ app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 db = SQLAlchemy(app)
 
 # ---------------------------- BASE DE DATOS Y SUS TABLAS -------------------------------------------------
-# Definimos el modelo de la tabla alumnos para que Python la entienda
+
+# ----------- Definimos el modelo de la tabla alumnos para que Python la entienda -------------------------
 class Alumno(db.Model):
     __tablename__ = 'alumnos'
     id_alumno = db.Column(db.Integer, primary_key=True)
@@ -53,13 +61,16 @@ class Alumno(db.Model):
     ape_tutor = db.Column(db.String(100))
     dni_tutor = db.Column(db.String(20))
 
+# ------------------- Definimos el modelo de la tabla usuarios para que Python la entienda ---------------------
 class Usuario(db.Model):
     __tablename__ = 'usuario'  # <-- Acá le dice que use la tabla 'usuario' que creaste en pgAdmin
 
     id = db.Column(db.Integer, primary_key=True)
     usuario = db.Column(db.String(80), unique=True, nullable=False)
     password = db.Column(db.String(255), nullable=False)
+#----------------------------- FIN BASE DE DATOS Y SUS TABLAS -------------------------------------------------
 
+#---------------------------- CURSOS --------------------------------------------------------
 class Curso(db.Model):
     __tablename__ = 'cursos'
     
@@ -74,7 +85,9 @@ class Curso(db.Model):
     
     # Esto nos permite acceder a los datos del alumno directamente desde el curso (ej: curso.alumno.apellido)
     alumno = db.relationship('Alumno', backref=db.backref('cursos', lazy=True))
+# --------------------------------------------------------------------------------------------------------
 
+# -------------------------------- ASISTENCIAS -----------------------------------------------------------
 class Asistencia(db.Model):
     __tablename__ = 'asistencias' # O el nombre exacto que le pusiste en tu base de datos
     
@@ -89,6 +102,45 @@ class Asistencia(db.Model):
     
     # Relación con la tabla cursos para acceder fácilmente a los datos del alumno y curso
     curso_rel = db.relationship('Curso', backref=db.backref('asistencias_curso', lazy=True))
+# --------------------------------------------------------------------------------------------------------
+
+#---------------------------------------- CALIFICACIONES ------------------------------------------------
+class Calificacion(db.Model):
+    __tablename__ = 'calificaciones'
+    id_calificacion = db.Column(db.Integer, primary_key=True)
+    id_curso = db.Column(db.Integer, db.ForeignKey('cursos.id_curso'), nullable=False)
+    materia = db.Column(db.String(100), nullable=False)
+    profesor = db.Column(db.String(100), nullable=True)
+    
+    trimestre_1 = db.Column(db.Float, nullable=True)
+    trimestre_2 = db.Column(db.Float, nullable=True)
+    trimestre_3 = db.Column(db.Float, nullable=True)
+    promedio_parcial = db.Column(db.Float, nullable=True)
+    diciembre = db.Column(db.Float, nullable=True)
+    marzo = db.Column(db.Float, nullable=True)
+    promedio_general = db.Column(db.Float, nullable=True)
+
+    curso = db.relationship('Curso', backref=db.backref('calificaciones', lazy=True))
+# --------------------------------------------------------------------------------------------------------
+
+#---------------------------------------- DOCENTES Y ASIGNACIONES ------------------------------------------------
+class Docente(db.Model):
+    __tablename__ = 'docentes'
+    id_docente = db.Column(db.Integer, primary_key=True)
+    dni = db.Column(db.String(20), unique=True, nullable=False)
+    apellido_nombre = db.Column(db.String(150), nullable=False)
+    email = db.Column(db.String(150), nullable=False)
+
+class AsignacionDocente(db.Model):
+    __tablename__ = 'asignaciones_docentes'
+    id_asignacion = db.Column(db.Integer, primary_key=True)
+    id_docente = db.Column(db.Integer, db.ForeignKey('docentes.id_docente'), nullable=False)
+    nombre_curso = db.Column(db.String(50), nullable=False) # Ej: "3° 1°"
+    materia = db.Column(db.String(100), nullable=False)     # Ej: "Matemática"
+    turno = db.Column(db.String(30), nullable=True)
+    anio = db.Column(db.Integer, nullable=False)
+
+    docente = db.relationship('Docente', backref=db.backref('asignaciones', lazy=True))
 # --------------------------------------------------------------------------------------------------------
 
 # ======================================================================================================
@@ -562,7 +614,6 @@ def generar_ficha_pdf(id_alumno):
 # ------------------------------------------------------------------------------------------------------------
 
 
-
 # ------------------------------------------------ SECCIÓN CURSOS --------------------------------------------
 # Ruta para listar cursos filtrando por año lectivo (por defecto 2026)
 @app.route('/cursos')
@@ -882,6 +933,324 @@ def obtener_inasistencias_detalle(id_curso):
         print(f"Error al obtener detalle: {e}")
         return jsonify({'error': str(e)}), 500
 # ------------------------------------------------------------------------------------------------------------
+
+# ---------------------------------------- SECCIÓN CALIFICACIONES ------------------------------------------------
+@app.route('/calificaciones')
+def calificaciones():
+    curso_seleccionado = request.args.get('curso', '')
+
+    cursos_disponibles = (
+        db.session.query(Curso.nombre_curso)
+        .distinct()
+        .order_by(Curso.nombre_curso)
+        .all()
+    )
+    cursos_disponibles = [c[0] for c in cursos_disponibles]
+
+    alumnos_datos = []
+    materias_curso = set()
+    asignaciones_curso = []
+
+    if curso_seleccionado:
+        inscripciones = Curso.query.filter_by(nombre_curso=curso_seleccionado).all()
+
+        for insc in inscripciones:
+            notas_por_materia = {}
+            for cal in insc.calificaciones:
+                materias_curso.add(cal.materia)
+                notas_por_materia[cal.materia] = cal
+
+            alumnos_datos.append({
+                'alumno': insc.alumno,
+                'notas': notas_por_materia,
+            })
+
+        # Mujeres ('F') primero alfabéticamente; varones ('M') después alfabéticamente
+        alumnos_datos.sort(
+            key=lambda x: (
+                0 if (x['alumno'].sexo and x['alumno'].sexo.strip().upper() == 'F') else 1,
+                (x['alumno'].apellido or '').strip().upper(),
+                (x['alumno'].nombre or '').strip().upper(),
+            )
+        )
+
+        asignaciones_curso = AsignacionDocente.query.filter_by(
+            nombre_curso=curso_seleccionado
+        ).all()
+
+    return render_template(
+        'calificaciones.html',
+        cursos=cursos_disponibles,
+        curso_seleccionado=curso_seleccionado,
+        asignaciones_curso=asignaciones_curso,
+        alumnos_datos=alumnos_datos,
+        materias=sorted(list(materias_curso)),
+    )
+
+
+# ----------------------------- IMPORTAR CALIFICACIONES DESDE EXCEL -------------------------------------------------
+@app.route('/importar_calificaciones', methods=['POST'])
+def importar_calificaciones():
+    archivo = request.files.get('archivo_excel')
+    curso_form = request.form.get('curso_importar', '').strip()
+    materia_form = request.form.get('materia_manual', '').strip()
+
+    if not archivo:
+        flash('Debe seleccionar un archivo Excel.', 'warning')
+        return redirect(url_for('calificaciones', curso=curso_form))
+
+    try:
+        df = pd.read_excel(archivo, sheet_name='Hoja1', header=None)
+
+        profesor_excel = str(df.iloc[3, 1]).strip() if pd.notna(df.iloc[3, 1]) else ''
+        materia_excel = str(df.iloc[4, 1]).strip() if pd.notna(df.iloc[4, 1]) else ''
+        materia_final = materia_excel if materia_excel else materia_form
+
+        if not materia_final or not curso_form:
+            flash('Falta indicar el Curso o la Materia (no figura en el Excel ni en el formulario).', 'warning')
+            return redirect(url_for('calificaciones', curso=curso_form))
+
+        def limpiar_nota(val):
+            try:
+                return float(val) if pd.notna(val) and str(val).strip() != '' else None
+            except ValueError:
+                return None
+
+        actualizados = 0
+        no_encontrados = []
+
+        for idx in range(9, len(df)):
+            dni_raw = df.iloc[idx, 2]      # Columna C: D.N.I.
+            nombre_raw = df.iloc[idx, 1]   # Columna B: Apellido y Nombres
+
+            if pd.isna(dni_raw) or str(dni_raw).strip() == '':
+                continue
+
+            dni_limpio = str(dni_raw).split('.')[0].replace('.', '').strip()
+
+            insc = (
+                Curso.query.join(Alumno)
+                .filter(
+                    Alumno.dni == dni_limpio,
+                    Curso.nombre_curso == curso_form,
+                )
+                .first()
+            )
+
+            if insc:
+                calif = Calificacion.query.filter_by(
+                    id_curso=insc.id_curso,
+                    materia=materia_final,
+                ).first()
+
+                if not calif:
+                    calif = Calificacion(id_curso=insc.id_curso, materia=materia_final)
+                    db.session.add(calif)
+
+                if profesor_excel:
+                    calif.profesor = profesor_excel
+
+                calif.trimestre_1 = limpiar_nota(df.iloc[idx, 7])        # Columna H
+                calif.trimestre_2 = limpiar_nota(df.iloc[idx, 12])       # Columna M
+                calif.trimestre_3 = limpiar_nota(df.iloc[idx, 17])       # Columna R
+                calif.promedio_parcial = limpiar_nota(df.iloc[idx, 18])  # Columna S
+                calif.diciembre = limpiar_nota(df.iloc[idx, 19])         # Columna T
+                calif.marzo = limpiar_nota(df.iloc[idx, 20])             # Columna U
+                calif.promedio_general = limpiar_nota(df.iloc[idx, 21])  # Columna V
+
+                actualizados += 1
+            else:
+                etiqueta = f"{nombre_raw} (DNI: {dni_limpio})" if pd.notna(nombre_raw) else f"DNI: {dni_limpio}"
+                no_encontrados.append(etiqueta)
+
+        db.session.commit()
+
+        msg = f'Planilla de "{materia_final}" importada: {actualizados} alumnos actualizados.'
+        if no_encontrados:
+            msg += f' | DNI no encontrados en {curso_form}: {", ".join(no_encontrados[:5])}'
+        flash(msg, 'success')
+
+    except Exception as e:
+        db.session.rollback()
+        flash(f'Error al procesar la planilla: {str(e)}', 'danger')
+
+    return redirect(url_for('calificaciones', curso=curso_form))
+
+
+# --------------------------------- IMPORTAR DOCENTES DESDE EXCEL -------------------------------------------
+@app.route('/importar_docentes', methods=['POST'])
+def importar_docentes():
+    archivo = request.files.get('archivo_docentes')
+    anio_actual = request.form.get('anio', 2026, type=int)
+    curso_retorno = request.form.get('curso_retorno', '')
+
+    if not archivo:
+        flash('Debe seleccionar un archivo Excel con el padrón de docentes.', 'warning')
+        return redirect(url_for('calificaciones', curso=curso_retorno))
+
+    try:
+        df = pd.read_excel(archivo)
+        df.columns = [str(c).strip() for c in df.columns]
+
+        docentes_creados = 0
+        asignaciones_creadas = 0
+
+        for _, fila in df.iterrows():
+            dni = str(fila.get('DNI', '')).split('.')[0].replace('.', '').strip()
+            email = str(fila.get('Email', '')).strip().lower()
+            nombre = str(fila.get('Docente', '')).strip()
+            curso = str(fila.get('Curso', '')).strip()
+            materia = str(fila.get('Materia', '')).strip()
+
+            if not dni or not email or not curso or not materia:
+                continue
+
+            docente = Docente.query.filter_by(dni=dni).first()
+            if not docente:
+                docente = Docente(dni=dni, apellido_nombre=nombre or dni, email=email)
+                db.session.add(docente)
+                db.session.flush()
+                docentes_creados += 1
+            else:
+                docente.email = email
+                if nombre:
+                    docente.apellido_nombre = nombre
+
+            existe_asig = AsignacionDocente.query.filter_by(
+                id_docente=docente.id_docente,
+                nombre_curso=curso,
+                materia=materia,
+                anio=anio_actual,
+            ).first()
+
+            if not existe_asig:
+                db.session.add(
+                    AsignacionDocente(
+                        id_docente=docente.id_docente,
+                        nombre_curso=curso,
+                        materia=materia,
+                        anio=anio_actual,
+                    )
+                )
+                asignaciones_creadas += 1
+
+        db.session.commit()
+        flash(
+            f'Padrón importado: {docentes_creados} docentes nuevos y {asignaciones_creadas} asignaciones nuevas.',
+            'success',
+        )
+    except Exception as e:
+        db.session.rollback()
+        flash(f'Error al importar docentes: {str(e)}', 'danger')
+
+    return redirect(url_for('calificaciones', curso=curso_retorno))
+
+
+# ------------------------------- GENERAR PLANILLA DE NOTAS DOCENTE -------------------------------------------
+def generar_planilla_docente(asignacion, alumnos_curso):
+    ruta_plantilla = os.path.join(app.root_path, 'static', 'plantillas', 'PLANILLA DE NOTAS.xlsx')
+    wb = openpyxl.load_workbook(ruta_plantilla)
+    ws = wb['Hoja1']
+
+    ws['B2'] = asignacion.nombre_curso
+    ws['B4'] = asignacion.docente.apellido_nombre
+    ws['B5'] = asignacion.materia
+    ws['B6'] = asignacion.turno or ''
+    ws['B7'] = asignacion.anio
+
+    fila_actual = 10
+    for idx, insc in enumerate(alumnos_curso, start=1):
+        ws.cell(row=fila_actual, column=1, value=idx)
+        ws.cell(row=fila_actual, column=2, value=f"{insc.alumno.apellido}, {insc.alumno.nombre}")
+        ws.cell(row=fila_actual, column=3, value=insc.alumno.dni)
+        fila_actual += 1
+
+    archivo_memoria = BytesIO()
+    wb.save(archivo_memoria)
+    archivo_memoria.seek(0)
+    return archivo_memoria
+
+
+# ------------------------------- ENVIAR PLANILLA DE NOTAS DOCENTE -------------------------------------------
+def enviar_correo_planilla(destinatario, nombre_docente, materia, curso, archivo_excel_bytes):
+    remitente = "manente2011@gmail.com"
+    password_app = "fulr oepz ipcy dkpg"
+
+    msg = EmailMessage()
+    msg['Subject'] = f"Planilla de Calificaciones - {curso} - {materia}"
+    msg['From'] = remitente
+    msg['To'] = destinatario
+    msg.set_content(
+        f"Estimado/a Prof. {nombre_docente}:\n\n"
+        f"Se adjunta la planilla oficial de calificaciones correspondiente a la materia {materia} ({curso}) "
+        f"con la nómina actualizada de alumnos.\n\n"
+        f"Por favor, complete las notas del trimestre sin modificar la columna de D.N.I. ni el formato de la planilla, "
+        f"y reenvíela respondiendo a este correo para su carga en el sistema.\n\n"
+        f"Saludos cordiales,\nPreceptoría / Secretaría."
+    )
+
+    nombre_archivo = f"Planilla_{curso}_{materia}.xlsx".replace(" ", "_")
+    msg.add_attachment(
+        archivo_excel_bytes.read(),
+        maintype='application',
+        subtype='vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        filename=nombre_archivo,
+    )
+
+    with smtplib.SMTP_SSL('smtp.gmail.com', 465) as smtp:
+        smtp.login(remitente, password_app)
+        smtp.send_message(msg)
+
+
+# ------------------------------- RUTA ENVÍO MASIVO POR CURSO -------------------------------------------
+@app.route('/enviar_planillas_curso/<nombre_curso>', methods=['POST'])
+def enviar_planillas_curso(nombre_curso):
+    anio = request.form.get('anio', 2026, type=int)
+
+    inscripciones = Curso.query.join(Alumno).filter(Curso.nombre_curso == nombre_curso).all()
+    alumnos_ordenados = sorted(
+        inscripciones,
+        key=lambda insc: (
+            0 if (insc.alumno.sexo and insc.alumno.sexo.strip().upper() == 'F') else 1,
+            (insc.alumno.apellido or '').strip().upper(),
+            (insc.alumno.nombre or '').strip().upper(),
+        ),
+    )
+
+    if not alumnos_ordenados:
+        flash(f'No hay alumnos cargados en {nombre_curso}.', 'warning')
+        return redirect(url_for('calificaciones', curso=nombre_curso))
+
+    asignaciones = AsignacionDocente.query.filter_by(
+        nombre_curso=nombre_curso,
+        anio=anio,
+    ).all()
+
+    if not asignaciones:
+        flash(f'No hay docentes asignados a {nombre_curso} para el año {anio}.', 'info')
+        return redirect(url_for('calificaciones', curso=nombre_curso))
+
+    enviados = 0
+    for asig in asignaciones:
+        try:
+            excel_memoria = generar_planilla_docente(asig, alumnos_ordenados)
+            enviar_correo_planilla(
+                destinatario=asig.docente.email,
+                nombre_docente=asig.docente.apellido_nombre,
+                materia=asig.materia,
+                curso=nombre_curso,
+                archivo_excel_bytes=excel_memoria,
+            )
+            enviados += 1
+            time.sleep(1)
+        except Exception as e:
+            flash(f'Error enviando a {asig.docente.apellido_nombre}: {str(e)}', 'danger')
+
+    if enviados > 0:
+        flash(f'Se enviaron {enviados} planillas de {nombre_curso} correctamente.', 'success')
+
+    return redirect(url_for('calificaciones', curso=nombre_curso))
+# -----------------------------------------------------------------------------------------------------------
 
 
 # -------------------------------------------- INCIO APP ----------------------------------------------------
